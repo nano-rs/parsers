@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rule 5 (canonical OCSF 1.9 paths) and inline-sample feeding regression checks."""
+"""Rule 5 (canonical OCSF 1.9 / 1.10 paths) and inline-sample feeding regression checks."""
 import json
 import subprocess
 import sys
@@ -10,7 +10,7 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ocsf_event_checks import envelope_problems, inline_events, noncanonical_paths  # noqa: E402
+from ocsf_event_checks import class_catalog, envelope_problems, inline_events, noncanonical_paths  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECKS = ROOT / "scripts" / "ocsf_event_checks.py"
@@ -61,6 +61,63 @@ class Rule5Tests(unittest.TestCase):
             "enrichments": [{"name": "x", "value": "y", "data": {"producer": {"keys": 1}}}],
         }
         self.assertEqual(noncanonical_paths(event, 4001), [])
+
+    def test_ocsf_1_10_0_contract_and_classes_supported(self):
+        cat = class_catalog("1.10.0")
+        self.assertEqual(cat["ocsf_version"], "1.10.0")
+        self.assertIn("4015", cat["classes"])
+        self.assertFalse(cat["classes"]["4015"]["deprecated"])
+        self.assertTrue(cat["classes"]["3001"]["deprecated"])
+        event = {
+            "class_uid": 4015,
+            "src_endpoint": {"ip": "10.0.0.1"},
+            "dst_endpoint": {"ip": "10.0.0.2"},
+        }
+        self.assertEqual(noncanonical_paths(event, 4015, ocsf_version="1.10.0"), [])
+        self.assertEqual(
+            noncanonical_paths({"not_a_real_field": 1}, 4015, ocsf_version="1.10.0"),
+            ["not_a_real_field"],
+        )
+
+    def test_unsupported_ocsf_version_fails_source_and_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            parser = tmp_path / "parser.yaml"
+            parser.write_text(
+                yaml.safe_dump(
+                    {
+                        "name": "bad_ver_ocsf",
+                        "ocsf_version": "1.10",
+                        "parser_vrl": '. = {"class_uid": 4001, "activity_id": 1, "type_uid": 400101, "metadata": {"version": "1.10"}}',
+                    }
+                )
+            )
+            ev = tmp_path / "event.json"
+            ev.write_text(
+                json.dumps(
+                    {
+                        "class_uid": 4001,
+                        "activity_id": 1,
+                        "type_uid": 400101,
+                        "metadata": {"version": "1.10"},
+                    }
+                )
+            )
+            src_rc = subprocess.run(
+                [sys.executable, str(CHECKS), "source", "--parser", str(parser)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(src_rc.returncode, 0)
+            self.assertIn("unsupported `ocsf_version`", src_rc.stdout)
+
+            chk_rc = subprocess.run(
+                [sys.executable, str(CHECKS), "check", "--parser", str(parser), "--event", str(ev)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(chk_rc.returncode, 0)
+            self.assertIn("unsupported ocsf_version", chk_rc.stdout)
 
 
 class InlineSampleFeedTests(unittest.TestCase):
