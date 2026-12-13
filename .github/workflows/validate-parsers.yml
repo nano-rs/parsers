@@ -12,9 +12,10 @@ on:
       - "scripts/**"
       - ".github/workflows/validate-parsers.yml"
   pull_request:
-    # `main` is the OCSF 1.9 line (NAN-3897). `ocsf-1.9` is a frozen copy kept
-    # for installs that still pin it; it keeps the same gates. The UDM content
-    # lives only on the `legacy/clickhouse` archive branch, which has no CI.
+    # `main` is the active OCSF parser line (1.9.0 / 1.10.0, nano/spool and ClickHouse).
+    # `ocsf-1.9` is a frozen copy kept for installs that still pin it; it keeps the same
+    # gates. The UDM content lives only on the `legacy/clickhouse` archive branch, which
+    # has no CI.
     branches: [main, ocsf-1.9]
     # `ready_for_review` is not in the default type set (opened, synchronize,
     # reopened). Without it, undrafting a PR re-runs nothing, so the Auto-Merge
@@ -166,8 +167,11 @@ jobs:
       - name: Check generated residual blocks
         run: python3 scripts/residual_spill.py --check
 
-      - name: Test rule 5 (canonical OCSF 1.9 paths)
+      - name: Test rule 5 (canonical OCSF 1.9 / 1.10 paths)
         run: python3 scripts/test_ocsf_event_checks.py
+
+      - name: Test nano/etch Gate 1 VRL safety (nano/spool)
+        run: python3 scripts/test_etch_safety.py
 
       - name: Test residual preservation and checker rejection
         run: python3 scripts/test_field_coverage_check.py

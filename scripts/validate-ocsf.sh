@@ -20,10 +20,12 @@
 #   - class_uid is a real, NON-DEPRECATED class in that OCSF version
 #     (1.9 deprecated 3001 Account Change and 3005 User Access Management in
 #      favour of 3007 User Management / 3006 Group Management)
-#   - every path written is a canonical OCSF 1.9 attribute of the event's class
-#     or sits under `unmapped.*`; anything else is reported, because nano search
-#     refuses non-canonical paths (the lean lake stores and serves every
-#     canonical one, indexed or not)
+#   - every path written is a canonical OCSF attribute of the event's class
+#     (for the parser's declared OCSF version: 1.9.0 or 1.10.0) or sits under
+#     `unmapped.*`; anything else is reported, because nano search refuses
+#     non-canonical paths
+#   - nano/etch Gate 1 VRL safety (scripts/validate_etch_safety.py): no blocked
+#     stdlib calls and no `abort` statements so parsers load cleanly in nano/spool
 #
 # Samples live BESIDE the parser:  parsers-ocsf/<source>/samples/*.json
 # Each file is a raw log line, or a {"message": "<raw line>"} wrapper. Cover
@@ -183,6 +185,9 @@ for parser_file in "${PARSERS[@]}"; do
     fi
     vrl_file="$WORK/program.vrl"
     printf '%s\n' "$vrl_program" > "$vrl_file"
+    if ! python3 "$REPO_ROOT/scripts/validate_etch_safety.py" --vrl-file "$vrl_file"; then
+        parser_failed=1
+    fi
 
     # ---- samples ----
     # Two conventions exist in this tree and BOTH are real coverage:
@@ -254,7 +259,7 @@ for parser_file in "${PARSERS[@]}"; do
                 echo "      FAIL $label: [checker] exited $check_rc without a verdict — the sample was NOT validated"
                 parser_failed=1
             fi
-            if echo "$check_out" | grep -q "WARN .*written outside OCSF 1.9"; then
+            if echo "$check_out" | grep -qE "WARN .*written outside OCSF [0-9]+\.[0-9]+"; then
                 UNQUERYABLE=$((UNQUERYABLE + 1))
             fi
         fi

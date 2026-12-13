@@ -11,7 +11,7 @@ This is the JSON half of the OCSF gate; the bash driver owns discovery, running
 
     check --parser <parser.yaml> --event <emitted.json> [--label NAME]
         Run the tree-wide consistency rules against ONE emitted event, and —
-        when nano's OCSF contract validator is available — the official 1.9
+        when nano's OCSF contract validator is available — the official OCSF
         schema check too. Prints `FAIL …` / `WARN …` lines; exit 1 on any FAIL.
 
 Why the emitted event and never a row read back from the lake: a stored row has
@@ -31,12 +31,21 @@ import subprocess
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
-CLASS_CATALOG = HERE / "ocsf-1.9.0-classes.json"
-# nano's embedded OCSF 1.9 contract (classes + objects + attribute types), a
-# verbatim copy of nanosiem `nanosiem-core/src/parsers/ocsf-1.9.0-contract.json.gz`.
-# Rule 5 walks emitted paths against it; refresh it from nanosiem when nano
-# re-pins its contract.
-OCSF_CONTRACT = HERE / "ocsf-1.9.0-contract.json.gz"
+DEFAULT_OCSF_VERSION = "1.9.0"
+CLASS_CATALOGS = {
+    "1.9.0": HERE / "ocsf-1.9.0-classes.json",
+    "1.10.0": HERE / "ocsf-1.10.0-classes.json",
+}
+# nano's embedded OCSF contracts (classes + objects + attribute types), verbatim
+# copies of nanosiem `nanosiem-core/src/schema/ocsf_contracts/ocsf-<ver>-contract.json.gz`.
+# Rule 5 walks emitted paths against the contract matching the parser's ocsf_version.
+OCSF_CONTRACTS = {
+    "1.9.0": HERE / "ocsf-1.9.0-contract.json.gz",
+    "1.10.0": HERE / "ocsf-1.10.0-contract.json.gz",
+}
+# Backwards-compatible module constants for callers importing these directly.
+CLASS_CATALOG = CLASS_CATALOGS[DEFAULT_OCSF_VERSION]
+OCSF_CONTRACT = OCSF_CONTRACTS[DEFAULT_OCSF_VERSION]
 
 # nano's OCSF contract validator. Not vendored — it is a nano build artifact, so
 # the schema gate runs wherever it is available and is reported as SKIPPED where
@@ -93,10 +102,22 @@ def leaf_paths(obj, prefix=""):
         yield prefix
 
 
-@functools.lru_cache(maxsize=1)
-def ocsf_contract():
-    with gzip.open(OCSF_CONTRACT, "rt", encoding="utf-8") as handle:
+def _resolve_ocsf_version(version):
+    v = str(version or "").strip()
+    return v if v in OCSF_CONTRACTS else DEFAULT_OCSF_VERSION
+
+
+@functools.lru_cache(maxsize=4)
+def ocsf_contract(version=DEFAULT_OCSF_VERSION):
+    path = OCSF_CONTRACTS[_resolve_ocsf_version(version)]
+    with gzip.open(path, "rt", encoding="utf-8") as handle:
         return json.load(handle)
+
+
+@functools.lru_cache(maxsize=4)
+def class_catalog(version=DEFAULT_OCSF_VERSION):
+    path = CLASS_CATALOGS[_resolve_ocsf_version(version)]
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def _free_form(attribute):
@@ -106,20 +127,18 @@ def _free_form(attribute):
     )
 
 
-def noncanonical_paths(event, class_uid):
-    """Written paths that are not OCSF 1.9 attributes of the event's class.
+def noncanonical_paths(event, class_uid, ocsf_version=DEFAULT_OCSF_VERSION):
+    """Written paths that are not canonical OCSF attributes of the event's class.
 
-    The lean lake stores every leaf a parser writes as its own column and search
-    accepts any stored path, so a canonical path is queryable whether or not it
-    has an index. What breaks queries is a path outside OCSF: nano search refuses
-    it ("Unknown canonical OCSF field") unless it lives under `unmapped.*`.
+    nano/spool and ClickHouse OCSF both store canonical OCSF paths and refuse
+    non-canonical paths outside `unmapped.*` ("Unknown canonical OCSF field").
 
     The walk starts at the class's attributes and follows each object reference,
     so recursive objects (`process.parent_process.parent_process...`) cost
     O(depth). Profile binding is not checked here; gate 2 owns it. An unknown
     class (rule 4 already fails it) falls back to the attributes of every class.
     """
-    contract = ocsf_contract()
+    contract = ocsf_contract(ocsf_version)
     objects = contract["objects"]
     classes = [c for c in contract["classes"].values() if c.get("uid") == class_uid]
     if not classes:
@@ -157,17 +176,22 @@ def check(args):
 
     fails, warns = [], []
 
-    # ---- rule 1: metadata.version matches the parser's declared ocsf_version.
-    # Read from the YAML rather than hardcoded: `main` carries OCSF 1.8 parsers
-    # and the ocsf-1.9 branch carries 1.9 ones, and both must be checkable.
+    # ---- rule 1: metadata.version matches the parser's declared ocsf_version,
+    # and the declared ocsf_version is a supported contract version.
     want_version = str(parser_doc.get("ocsf_version") or "").strip()
     got_version = str(((event.get("metadata") or {}).get("version")) or "")
     if not want_version:
         fails.append("parser.yaml has no `ocsf_version` key — cannot pin metadata.version")
-    elif got_version != want_version:
-        fails.append(
-            f"metadata.version is {got_version!r}, parser declares ocsf_version {want_version!r}"
-        )
+    else:
+        if want_version not in OCSF_CONTRACTS:
+            supported = ", ".join(sorted(OCSF_CONTRACTS))
+            fails.append(
+                f"unsupported ocsf_version {want_version!r} (supported: {supported})"
+            )
+        if got_version != want_version:
+            fails.append(
+                f"metadata.version is {got_version!r}, parser declares ocsf_version {want_version!r}"
+            )
 
     # ---- rule 2: type_uid == class_uid * 100 + activity_id
     class_uid = event.get("class_uid")
@@ -189,7 +213,7 @@ def check(args):
         fails.append("event carries `source_type` — use metadata.log_source instead")
 
     # ---- rule 4: class_uid is a real, non-deprecated OCSF class
-    catalog = json.loads(CLASS_CATALOG.read_text())
+    catalog = class_catalog(want_version)
     classes = catalog["classes"]
     if isinstance(class_uid, int):
         entry = classes.get(str(class_uid))
@@ -202,14 +226,12 @@ def check(args):
                 "(3001/3005 -> 3007 User Management, 3001 group edits -> 3006 Group Management)"
             )
 
-    # ---- rule 5: every written path is a canonical OCSF 1.9 attribute of the
-    # event's class, or sits under unmapped.*. The lean lake stores and serves
-    # every canonical path (indexed or not); only a non-canonical one is refused
-    # by search.
-    noncanonical = noncanonical_paths(event, class_uid)
+    # ---- rule 5: every written path is a canonical OCSF attribute of the
+    # event's class, or sits under unmapped.*.
+    noncanonical = noncanonical_paths(event, class_uid, ocsf_version=want_version)
     if noncanonical:
         warns.append(
-            "written outside OCSF 1.9 and not under unmapped.* (search refuses these): "
+            f"written outside OCSF {catalog['ocsf_version']} and not under unmapped.* (search refuses these): "
             + ", ".join(noncanonical)
         )
 
@@ -264,8 +286,14 @@ def source_checks(args):
     name = str(doc.get("name") or "")
     if not name.endswith("_ocsf"):
         warns.append(f"name {name!r} does not end in `_ocsf`")
-    if not str(doc.get("ocsf_version") or "").strip():
+    want_version = str(doc.get("ocsf_version") or "").strip()
+    if not want_version:
         fails.append("missing `ocsf_version` key (the OCSF version this parser emits)")
+    elif want_version not in OCSF_CONTRACTS:
+        supported = ", ".join(sorted(OCSF_CONTRACTS))
+        fails.append(
+            f"unsupported `ocsf_version` {want_version!r} (supported: {supported})"
+        )
 
     # Comments legitimately talk about `.udm.*`; assignments must not exist.
     body = "\n".join(ln for ln in vrl.splitlines() if not ln.strip().startswith("#"))
@@ -276,7 +304,7 @@ def source_checks(args):
         fails.append(f"writes `source_type` (use metadata.log_source): {snippet[:90]}")
 
     # type_uid == class_uid * 100 + activity_id, wherever all three are literal.
-    catalog = json.loads(CLASS_CATALOG.read_text())
+    catalog = class_catalog(doc.get("ocsf_version"))
     classes = catalog["classes"]
     # `"type_uid": 400200 + activity_id` is the correct idiom for a computed
     # uid — only a bare literal (nothing arithmetic after it) is checkable here.

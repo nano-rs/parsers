@@ -1,19 +1,26 @@
 # nano Community Parsers
 
 A collection of VRL parsers for nano log source ingestion. Every parser emits
-[OCSF 1.9](https://schema.ocsf.io) records for nano's OCSF lake.
+canonical [OCSF](https://schema.ocsf.io) records (`1.9.0` / `1.10.0`) compatible
+with both **`nano/spool`** (v2.6+ native Rust + `nano/etch` engine) and
+ClickHouse OCSF deployments.
 
 ## Branches
 
 | Branch | Content | For |
 |--------|---------|-----|
-| `main` | OCSF 1.9 parsers (`parsers-ocsf/`) and `enrichments/` | nano (the OCSF lake) |
-| `legacy/clickhouse` | Archive: the UDM parsers (`parsers/`) plus the older OCSF parsers | The retired ClickHouse edition |
+| `main` | OCSF parsers (`parsers-ocsf/`) and ClickHouse/Vector enrichment normalizers (`enrichments/`) | nano v2 (`nano/spool` and ClickHouse OCSF) |
+| `legacy/clickhouse` | Archive: the legacy UDM parsers (`parsers/`) plus older OCSF parsers | Older installs still on the legacy UDM schema |
 | `ocsf-1.9` | Frozen copy of the OCSF 1.9 parsers | Installs that still pin it; it receives no new parsers, use `main` |
 
-Legacy ClickHouse-edition users should point their parser repository at
-`legacy/clickhouse` or migrate to the OCSF lake. That branch is an archive for
-anyone who wants to go back and maintain their own parsers; it is not updated.
+All parsers in `parsers-ocsf/` pass `nano/etch` Gate 1 safety checks (zero
+blocked stdlib calls, zero `abort` statements) so they compile and hot-swap
+cleanly in `nano/spool` (`< 1 ms` `ArcSwap`). On `nano/spool` (v2.6+), identity
+and IP context enrichments are handled natively in Rust; the `enrichments/`
+tree stays on `main` for ClickHouse/Vector deployments.
+
+Legacy UDM installs should point their parser repository at `legacy/clickhouse`
+until migrating to OCSF. That branch is an archive and is not updated.
 
 ## Available Parsers
 
@@ -244,20 +251,25 @@ Two gates per sample:
 1. **VRL** — `vector vrl` compiles *and runs* the program. `vector vrl` exits 0
    even when a program aborts at runtime, so the signal is whether an object came
    out at all. An abort is a hard failure: that parser drops every event it touches.
-2. **OCSF** — the *emitted* event (never a row read back from the lake, which has
-   been through column promotion and null-stripping) is checked against nano's OCSF
-   contract, plus these tree-wide consistency rules:
+2. **OCSF** — the *emitted* event (never a stored row read back after column
+   promotion and null-stripping) is checked against nano's OCSF contract, plus
+   these tree-wide consistency rules:
    - `metadata.version` equals the parser's own `ocsf_version`
    - `type_uid == class_uid * 100 + activity_id`
    - the parser never writes `.udm.*` or `source_type` (`metadata.log_source`
      carries the source type in OCSF)
-   - `class_uid` is a real, **non-deprecated** class — OCSF 1.9 deprecated
+   - `class_uid` is a real, **non-deprecated** class — OCSF 1.9/1.10 deprecated
      Account Change (3001) and User Access Management (3005) in favour of
      User Management (3007) and Group Management (3006)
-   - every path written is a canonical OCSF 1.9 attribute of the event's class,
-     or sits under `unmapped.*`. nano's lake stores every canonical path as its own
-     column and search serves it (indexed or not); a non-canonical path is refused
-     by search ("Unknown canonical OCSF field"), so it is reported
+   - every path written is a canonical OCSF attribute of the event's class, or
+     sits under `unmapped.*`. Both `nano/spool` and ClickHouse OCSF store every
+     canonical path and refuse non-canonical paths outside `unmapped.*`
+     ("Unknown canonical OCSF field"), so any non-canonical path is reported
+   - **`nano/etch` Gate 1 VRL safety** (`scripts/validate_etch_safety.py`):
+     parsers under `parsers-ocsf/` must not call VRL stdlib functions stripped
+     from `nano/spool`'s restricted runtime (`get_env_var`, `get_hostname`,
+     `http_request`, `dns_lookup`, `log`, decompression helpers, `assert*`) and
+     must not use `abort` (return a fallback Base Event instead of dropping)
 
 The contract check needs nano's `ocsf_event_validate` binary, which is a nano build
 artifact and is not vendored here. Point `OCSF_VALIDATOR` at it, or put it on
@@ -265,11 +277,13 @@ artifact and is not vendored here. Point `OCSF_VALIDATOR` at it, or put it on
 
 The reference data the script checks against lives next to it:
 
-- `scripts/ocsf-1.9.0-classes.json` — every class uid, caption and `@deprecated` flag,
-  regenerated from `https://schema.ocsf.io/api/1.9.0/`
-- `scripts/ocsf-1.9.0-contract.json.gz` — nano's embedded OCSF 1.9 contract
-  (classes, objects, attribute types), copied verbatim from nanosiem
-  `nanosiem-core/src/parsers/ocsf-1.9.0-contract.json.gz`; rule 5 walks it
+- `scripts/ocsf-1.9.0-classes.json` and `scripts/ocsf-1.10.0-classes.json` —
+  every class uid, caption and `@deprecated` flag, regenerated from
+  `https://schema.ocsf.io/api/<version>/classes`
+- `scripts/ocsf-1.9.0-contract.json.gz` and `scripts/ocsf-1.10.0-contract.json.gz` —
+  nano's embedded OCSF contracts (classes, objects, attribute types), copied
+  verbatim from nanosiem `nanosiem-core/src/schema/ocsf_contracts/`; rule 5 walks
+  the contract matching each parser's declared `ocsf_version`
 
 CI runs both `scripts/validate-vrl.sh` and `scripts/validate-ocsf.sh` over the whole
 repository on every PR (`.github/workflows/validate-parsers.yml`).
@@ -303,8 +317,8 @@ and after a large rewrite. CI runs the check on every PR (job "Parser load budge
   might hold a credential (a password, token, header, URL query or error
   text). Masking is an opt-in Nano Pipe step, a pipeline concern, never a
   parser concern. Review rejects parser-level redaction.
-- Emit the **complete OCSF object on the root** (`. = ocsf`) so it lands in
-  the lake and every canonical path is stored as its own queryable column.
+- Emit the **complete OCSF object on the root** (`. = ocsf`) so every canonical
+  path is stored and queryable in `nano/spool` and ClickHouse OCSF.
 - **Declare every mapping explicitly.** `field-coverage.yaml` `mappings` lists
   each source key with the OCSF path(s) it is copied to, and each `transforms`
   rule names its target. A source field counts as mapped only when its value is
@@ -461,5 +475,5 @@ Import these parsers into nano via **Log Sources > Repositories**. Parsers are i
 1. Create a new directory under `parsers-ocsf/` with your parser name
 2. Add a `parser.yaml` following the format above
 3. Test your VRL with `vector vrl --program your_parser.vrl --input test.json --print-object`
-4. Ensure every field maps to a canonical OCSF 1.9 path or spills to `unmapped.*` (see [Writing an OCSF parser](#writing-an-ocsf-parser))
+4. Ensure every field maps to a canonical OCSF path (1.9.0 / 1.10.0) or spills to `unmapped.*` (see [Writing an OCSF parser](#writing-an-ocsf-parser))
 
