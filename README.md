@@ -258,7 +258,7 @@ Two gates per sample:
    - `type_uid == class_uid * 100 + activity_id`
    - the parser never writes `.udm.*` or `source_type` (`metadata.log_source`
      carries the source type in OCSF)
-   - `class_uid` is a real, **non-deprecated** class (OCSF 1.9/1.10 deprecated
+   - `class_uid` is a real, **non-deprecated** class; OCSF 1.9/1.10 deprecated
      Account Change (3001) and User Access Management (3005) in favour of
      User Management (3007) and Group Management (3006)
    - every path written is a canonical OCSF attribute of the event's class, or
@@ -443,7 +443,7 @@ Each parser lives in its own directory under `parsers-ocsf/` with a `parser.yaml
 - **display_name**: Human-friendly name
 - **version**: Semantic version
 - **description**: What this parser does
-- **match_values**: The `source_type` that routes to this parser (**one value**
+- **match_values**: The `source_type` that routes to this parser: **one value**
 
 ### Naming a source type
 
