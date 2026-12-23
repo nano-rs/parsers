@@ -1,6 +1,6 @@
 name: cloudflare_ocsf
 display_name: Cloudflare (OCSF)
-version: "1.5.0"
+version: "1.6.0"
 ocsf_version: "1.9.0"
 description: >
   Preserves unconsumed parsed fields, unaltered, in dotted snake_case unmapped keys.
@@ -371,12 +371,16 @@ parser_vrl: |
               if fw_source != "" { fr.type = fw_source }
               .firewall_rule = fr
           }
-          # BotScore is Cloudflare's 1-99 likelihood that the client is human;
-          # it is a risk signal, not an entity risk score from the RBA engine.
+          # BotScore is Cloudflare's 1-99 likelihood that the client is human
+          # (99 = likely human, 1 = automated bot, 0 = not computed). OCSF
+          # risk_score is 0-100 where higher = higher risk, so invert computed
+          # scores (1..=99 -> 100 - BotScore) and omit risk_score when BotScore
+          # is 0 (not computed), null, absent, or out of range. Raw BotScore
+          # stays unconsumed so residual spill preserves it in unmapped.bot_score.
           bs = -1
           # to_int(null) is 0, so a null BotScore must count as absent
           if is_integer(p.BotScore) || is_float(p.BotScore) || is_string(p.BotScore) { bs = to_int(p.BotScore) ?? -1 }
-          if bs >= 0 { .risk_score = bs }
+          if bs >= 1 && bs <= 99 { .risk_score = 100 - bs }
           if length(unmapped) > 0 { .unmapped = unmapped }
       }
   } else {
@@ -547,7 +551,7 @@ parser_vrl: |
       }
   }
   # Declared source -> target mappings (field-coverage.yaml `mappings`).
-  __decl = "\n\"BotScore\"\t[\"risk_score\"]\n\"ClientASN\"\t[\"src_endpoint.autonomous_system.number\"]\n\"ClientASNDescription\"\t[\"src_endpoint.autonomous_system.name\"]\n\"ClientIP\"\t[\"src_endpoint.ip\"]\n\"ClientRequestBytes\"\t[\"http_request.length\",\"traffic.bytes_out\"]\n\"ClientRequestHost\"\t[\"dst_endpoint.hostname\",\"http_request.url.hostname\"]\n\"ClientRequestMethod\"\t[\"http_request.http_method\"]\n\"ClientRequestPath\"\t[\"http_request.url.path\"]\n\"ClientRequestProtocol\"\t[\"http_request.version\"]\n\"ClientRequestReferer\"\t[\"http_request.referrer\"]\n\"ClientRequestScheme\"\t[\"http_request.url.scheme\"]\n\"ClientRequestUserAgent\"\t[\"http_request.user_agent\"]\n\"ClientSrcPort\"\t[\"src_endpoint.port\"]\n\"Description\"\t[\"firewall_rule.name\"]\n\"EdgeResponseBytes\"\t[\"http_response.length\",\"traffic.bytes_in\"]\n\"EdgeResponseStatus\"\t[\"http_response.code\"]\n\"EdgeServerIP\"\t[\"proxy.ip\"]\n\"OriginIP\"\t[\"dst_endpoint.ip\"]\n\"QueryName\"\t[\"query.hostname\"]\n\"RayID\"\t[\"metadata.correlation_uid\"]\n\"RuleID\"\t[\"firewall_rule.uid\"]\n\"Source\"\t[\"firewall_rule.type\"]\n\"SourceIP\"\t[\"src_endpoint.ip\"]\n"
+  __decl = "\n\"ClientASN\"\t[\"src_endpoint.autonomous_system.number\"]\n\"ClientASNDescription\"\t[\"src_endpoint.autonomous_system.name\"]\n\"ClientIP\"\t[\"src_endpoint.ip\"]\n\"ClientRequestBytes\"\t[\"http_request.length\",\"traffic.bytes_out\"]\n\"ClientRequestHost\"\t[\"dst_endpoint.hostname\",\"http_request.url.hostname\"]\n\"ClientRequestMethod\"\t[\"http_request.http_method\"]\n\"ClientRequestPath\"\t[\"http_request.url.path\"]\n\"ClientRequestProtocol\"\t[\"http_request.version\"]\n\"ClientRequestReferer\"\t[\"http_request.referrer\"]\n\"ClientRequestScheme\"\t[\"http_request.url.scheme\"]\n\"ClientRequestUserAgent\"\t[\"http_request.user_agent\"]\n\"ClientSrcPort\"\t[\"src_endpoint.port\"]\n\"Description\"\t[\"firewall_rule.name\"]\n\"EdgeResponseBytes\"\t[\"http_response.length\",\"traffic.bytes_in\"]\n\"EdgeResponseStatus\"\t[\"http_response.code\"]\n\"EdgeServerIP\"\t[\"proxy.ip\"]\n\"OriginIP\"\t[\"dst_endpoint.ip\"]\n\"QueryName\"\t[\"query.hostname\"]\n\"RayID\"\t[\"metadata.correlation_uid\"]\n\"RuleID\"\t[\"firewall_rule.uid\"]\n\"Source\"\t[\"firewall_rule.type\"]\n\"SourceIP\"\t[\"src_endpoint.ip\"]\n"
   __preserve = []
   # END parser-specific transformations
   # Declared mappings: __decl holds "\n" + encode_json(key) + "\t" + JSON array of
@@ -801,6 +805,8 @@ samples:
     expect:
       class_uid: 4002
       activity_id: 6
+      risk_score: 66
+      "unmapped.bot_score": 34
   # NAN-2995: OCSF 1.9 bytes_in = destination -> source, bytes_out = source -> destination; EdgeResponseBytes is bytes_in, ClientRequestBytes is bytes_out.
   - raw: "{\"EdgeStartTimestamp\":1786000522123000000,\"ClientIP\":\"203.0.113.88\",\"ClientSrcPort\":51422,\"ClientASN\":64512,\"ClientASNDescription\":\"EXAMPLE-AS\",\"ClientCountry\":\"de\",\"ClientRequestHost\":\"shop.example.com\",\"ClientRequestURI\":\"/checkout?step=2\",\"ClientRequestMethod\":\"POST\",\"ClientRequestProtocol\":\"HTTP/2\",\"ClientRequestUserAgent\":\"Mozilla/5.0\",\"ClientRequestReferer\":\"https://shop.example.com/cart\",\"ClientRequestBytes\":2048,\"EdgeResponseStatus\":200,\"EdgeResponseBytes\":10240,\"EdgeServerIP\":\"198.51.100.1\",\"OriginIP\":\"192.0.2.55\",\"RayID\":\"8f2c1a9b4d0e1234\",\"CacheCacheStatus\":\"dynamic\",\"ZoneName\":\"example.com\",\"EdgeColoCode\":\"FRA\",\"BotScore\":34,\"BotScoreSrc\":\"Machine Learning\",\"JA3Hash\":\"e7d705a3286e19ea42f587b344ee6865\",\"ClientSSLProtocol\":\"TLSv1.3\",\"SecurityLevel\":\"medium\",\"WAFAction\":\"unknown\",\"FirewallMatchesActions\":[],\"FirewallMatchesRuleIDs\":[]}"
     expect:
@@ -816,3 +822,29 @@ samples:
   - raw: "not json at all"
     expect:
       "metadata.uid": "cb6b968743638da4c6822b6cb67f24c6fadcd08505e1de427a5701e0c8b3343e"
+  # BotScore inversion: Cloudflare 1..99 is human-likelihood (99 = likely human,
+  # 1 = automated bot, 0 = not computed); OCSF risk_score is 100 - BotScore for
+  # 1..=99, omitted for 0/null, with raw BotScore preserved in unmapped.bot_score.
+  - raw: '{"EdgeStartTimestamp":1786000523000000000,"ClientIP":"203.0.113.94","ClientSrcPort":51423,"ClientASN":64512,"ClientASNDescription":"EXAMPLE-AS","ClientCountry":"us","ClientRequestHost":"shop.example.com","ClientRequestURI":"/","ClientRequestMethod":"GET","ClientRequestProtocol":"HTTP/2","ClientRequestUserAgent":"Mozilla/5.0","ClientRequestBytes":512,"EdgeResponseStatus":200,"EdgeResponseBytes":4096,"RayID":"8f2c1a9b4d0e0099","BotScore":99,"BotScoreSrc":"Heuristics","WAFAction":"unknown"}'
+    expect:
+      class_uid: 4002
+      activity_id: 3
+      risk_score: 1
+      "unmapped.bot_score": 99
+  - raw: '{"EdgeStartTimestamp":1786000524000000000,"ClientIP":"203.0.113.95","ClientSrcPort":51424,"ClientASN":64513,"ClientASNDescription":"BOTNET-AS","ClientCountry":"us","ClientRequestHost":"shop.example.com","ClientRequestURI":"/login","ClientRequestMethod":"POST","ClientRequestProtocol":"HTTP/1.1","ClientRequestUserAgent":"python-requests/2.31","ClientRequestBytes":256,"EdgeResponseStatus":403,"EdgeResponseBytes":1024,"RayID":"8f2c1a9b4d0e0001","BotScore":1,"BotScoreSrc":"Machine Learning","WAFAction":"unknown"}'
+    expect:
+      class_uid: 4002
+      activity_id: 6
+      risk_score: 99
+      "unmapped.bot_score": 1
+  - raw: '{"EdgeStartTimestamp":1786000525000000000,"ClientIP":"203.0.113.96","ClientSrcPort":51425,"ClientASN":64512,"ClientASNDescription":"EXAMPLE-AS","ClientCountry":"us","ClientRequestHost":"shop.example.com","ClientRequestURI":"/healthz","ClientRequestMethod":"GET","ClientRequestProtocol":"HTTP/2","ClientRequestUserAgent":"curl/8.5.0","ClientRequestBytes":128,"EdgeResponseStatus":200,"EdgeResponseBytes":64,"RayID":"8f2c1a9b4d0e0000","BotScore":0,"BotScoreSrc":"Not Computed","WAFAction":"unknown"}'
+    expect:
+      class_uid: 4002
+      activity_id: 3
+      risk_score: "<missing>"
+      "unmapped.bot_score": 0
+  - raw: '{"EdgeStartTimestamp":1795619400000000000,"ClientIP":"203.0.113.92","ClientSrcPort":50111,"ClientASN":64515,"ClientASNDescription":"EXAMPLE-AS","ClientCountry":"nl","ClientRequestHost":"shop.example.com","ClientRequestURI":"/","ClientRequestMethod":"GET","ClientRequestProtocol":"HTTP/2","ClientRequestUserAgent":"Mozilla/5.0","ClientRequestBytes":null,"EdgeResponseStatus":200,"EdgeResponseBytes":512,"RayID":"8f2c1a9b4d0e9999","BotScore":null,"WAFAction":"unknown"}'
+    expect:
+      class_uid: 4002
+      activity_id: 3
+      risk_score: "<missing>"
