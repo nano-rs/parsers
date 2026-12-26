@@ -477,3 +477,8 @@ Import these parsers into nano via **Log Sources > Repositories**. Parsers are i
 3. Test your VRL with `vector vrl --program your_parser.vrl --input test.json --print-object`
 4. Ensure every field maps to a canonical OCSF path (1.9.0 / 1.10.0) or spills to `unmapped.*` (see [Writing an OCSF parser](#writing-an-ocsf-parser))
 
+
+## License
+
+Apache-2.0 (see [LICENSE](LICENSE)). Parsers are content you import and adapt;
+the nano application they run in is AGPL-3.0.
