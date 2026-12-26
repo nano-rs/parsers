@@ -1,13 +1,13 @@
 # nano Community Parsers
 
 A collection of VRL parsers for nano log source ingestion. Every parser emits
-[OCSF 1.9](https://schema.ocsf.io) records, which nano stores in ClickHouse (`ocsf_logs`).
+[OCSF 1.9](https://schema.ocsf.io) records, which nano stores in its OCSF event store (`ocsf_logs`).
 
 ## Branches
 
 | Branch | Content | For |
 |--------|---------|-----|
-| `main` | OCSF 1.9 parsers (`parsers-ocsf/`) and `enrichments/` | nano v2 (OCSF on ClickHouse) |
+| `main` | OCSF 1.9 parsers (`parsers-ocsf/`) and `enrichments/` | nano v2 (OCSF) |
 | `legacy/clickhouse` | Frozen: the UDM parsers (`parsers/`) plus the older OCSF parsers | Older installs still on the legacy UDM schema |
 | `ocsf-1.9` | Frozen copy of the OCSF 1.9 parsers | Installs that still pin it; it receives no new parsers, use `main` |
 
