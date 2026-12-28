@@ -895,6 +895,7 @@ parser_vrl: |
       }
   }
   __residual = {}
+  __next_suffix = {}
   if __distinct && length(__names) == length(__kept) {
       __residual = map_values(__names) -> |value| {
           if is_array(value) || is_object(value) {
@@ -971,14 +972,23 @@ parser_vrl: |
                   if !contains(__escaped_shared, "\n" + encode_json(__escaped_name) + "\n") { __base = __escaped_name }
               }
               __key = __base
-              __suffix = 2
               if includes(keys(__residual), __key) {
-                  for_each(__flat) -> |_other_key, _other_value| {
-                      if includes(keys(__residual), __key) {
-                          __key = __base + "_" + to_string(__suffix)
-                          __suffix = __suffix + 1
+                  # FRO-992: the log's sender picks its keys. Start at the first suffix this
+                  # name has not tried and stop looking once one is free; scanning from _2 for
+                  # every key, and to the end every time, was cubic in the number of keys.
+                  __suffix = int(get!(__next_suffix, [__base])) ?? 2
+                  __key = __base + "_" + to_string(__suffix)
+                  __taken = includes(keys(__residual), __key)
+                  if __taken {
+                      for_each(__flat) -> |_other_key, _other_value| {
+                          if __taken {
+                              __suffix = __suffix + 1
+                              __key = __base + "_" + to_string(__suffix)
+                              __taken = includes(keys(__residual), __key)
+                          }
                       }
                   }
+                  __next_suffix = set!(__next_suffix, [__base], __suffix + 1)
               }
               __complex = is_object(value)
               if is_array(value) {
@@ -1002,11 +1012,13 @@ parser_vrl: |
               # already holds that name: nothing is lost.
               __rk = "source_" + key
               __rn = 2
-              if includes(keys(__residual), __rk) {
+              __taken = includes(keys(__residual), __rk)
+              if __taken {
                   for_each(__residual) -> |_other_key, _other_value| {
-                      if includes(keys(__residual), __rk) {
+                      if __taken {
                           __rk = "source_" + key + "_" + to_string(__rn)
                           __rn = __rn + 1
+                          __taken = includes(keys(__residual), __rk)
                       }
                   }
               }
