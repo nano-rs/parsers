@@ -8,11 +8,13 @@ value is at one of its own targets.
 """
 import json
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
+import yaml
 import residual_spill
-from residual_spill import decl_literal, generated
+from residual_spill import ROOT, decl_literal, generated
 
 BRACKETS = '()[]{}'
 
@@ -87,6 +89,76 @@ class DeclTests(unittest.TestCase):
         for (source, expected), out in zip(cases, outputs):
             with self.subTest(source=source):
                 self.assertEqual(out.get('unmapped', {}), expected)
+
+    def test_colliding_log_keys_keep_every_value_in_bounded_time(self):
+        """FRO-992 / NAN-6299: the sender picks the log's keys. Every key in
+        `few` snake-cases to one name except `k a b_3`, which already holds a
+        suffix the others would take; `many` has 2^11 spellings of one name."""
+        spill = generated({'mappings': {}})
+        self.assertIn('__next_suffix', spill)
+        self.assertIsNone(re.search(r'if includes\(keys\(__residual\), __(?:key|rk)\) \{\n[ ]+for_each', spill))
+
+        few = {'k a b': 'v0', 'k a b_3': 'v1', 'k-a-b': 'v2', 'kA_b': 'v3', 'k_a_b': 'v4'}
+        expected_few = {'k_a_b': 'v0', 'k_a_b_3': 'v1', 'k_a_b_2': 'v2', 'k_a_b_4': 'v3', 'k_a_b_5': 'v4'}
+        reserved = {
+            'nano_operational': 'v0',
+            'source_nano_operational': 'v1',
+            'source_nano_operational_2': 'v2',
+        }
+        expected_reserved = {
+            'source_nano_operational': 'v1',
+            'source_nano_operational_2': 'v2',
+            'source_nano_operational_3': 'v0',
+        }
+        # 2^11 spellings of one name. The cubic scan took minutes; allow 30 s.
+        many = {'k' + ''.join('-_'[n >> bit & 1] + 'x' for bit in range(11)): f'v{n}' for n in range(2 ** 11)}
+        base = 'k' + '_x' * 11
+        expected_many_keys = {base} | {f'{base}_{i}' for i in range(2, len(many) + 1)}
+
+        program = residual_spill.prelude() + '\n__source_kv = object!(.source)\n__raw_body = "raw input"\n. = .output\n' + spill
+        with tempfile.TemporaryDirectory(prefix='collide-') as tmp:
+            tmp = Path(tmp)
+            (tmp / 'p.vrl').write_text(program)
+            (tmp / 'in.json').write_text(
+                ''.join(json.dumps({'source': s, 'output': {}}) + '\n' for s in (few, reserved, many))
+            )
+            run = subprocess.run(
+                ['vector', 'vrl', '--program', str(tmp / 'p.vrl'), '--input', str(tmp / 'in.json'), '--print-object'],
+                text=True, capture_output=True, timeout=30,
+            )
+        self.assertEqual(run.returncode, 0, run.stderr + run.stdout)
+        outputs = [json.loads(l) for l in run.stdout.splitlines() if l.startswith('{')]
+        self.assertEqual(len(outputs), 3)
+        self.assertEqual(outputs[0].get('unmapped', {}), expected_few)
+        self.assertEqual(outputs[1].get('unmapped', {}), expected_reserved)
+        spilled_many = outputs[2].get('unmapped', {})
+        self.assertEqual(set(spilled_many.keys()), expected_many_keys)
+        self.assertEqual(set(spilled_many.values()), set(many.values()))
+
+        # Exercise a generated parser end-to-end to verify regenerated parser.yaml
+        # files carry the bounded collision loop.
+        parser_vrl = yaml.safe_load((ROOT / 'parsers-ocsf/json_generic/parser.yaml').read_text())['parser_vrl']
+        with tempfile.TemporaryDirectory(prefix='collide-parser-') as tmp:
+            tmp = Path(tmp)
+            (tmp / 'p.vrl').write_text(parser_vrl)
+            (tmp / 'in.json').write_text(
+                json.dumps({'message': json.dumps({**few, 'level': 30})}) + '\n'
+                + json.dumps({'message': json.dumps({'level': 'info', **many})}) + '\n'
+            )
+            run = subprocess.run(
+                ['vector', 'vrl', '--program', str(tmp / 'p.vrl'), '--input', str(tmp / 'in.json'), '--print-object'],
+                text=True, capture_output=True, timeout=30,
+            )
+        self.assertEqual(run.returncode, 0, run.stderr + run.stdout)
+        outputs = [json.loads(l) for l in run.stdout.splitlines() if l.startswith('{')]
+        self.assertEqual(len(outputs), 2)
+        self.assertEqual(
+            {k: v for k, v in outputs[0].get('unmapped', {}).items() if k.startswith('k_a_b')},
+            expected_few,
+        )
+        spilled = outputs[1].get('unmapped', {})
+        self.assertEqual({k for k in spilled if k.startswith(base)}, expected_many_keys)
+        self.assertEqual({v for k, v in spilled.items() if k.startswith(base)}, set(many.values()))
 
     def test_decl_is_one_literal(self):
         self.assertTrue(decl_literal({'a': ['b']}).startswith('"\\n'))
